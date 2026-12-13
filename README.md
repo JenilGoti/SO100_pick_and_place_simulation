@@ -302,7 +302,7 @@ It writes `docs/demo_smolvla.mp4`: front and gripper camera side by side, with a
 | `language commands off` | Start Ollama, then `ollama pull qwen3:4b`. |
 | Voice hears nothing | Allow microphone access for the terminal (macOS), then check with `.venv/bin/python perception/voice.py --meter 5`. |
 | No MuJoCo window on macOS | Start it through `mjpython` as shown, or leave out `--viewer`. |
-
+<!--
 ## From simulation to the real SO-ARM100
 
 The backend (voice, LLM, resolver, IDs) and the HTTP API stay the same. `robot_server.py` keeps its job: it turns goals into joint actions with the SO follower names, in degrees and gripper %. What changes:
