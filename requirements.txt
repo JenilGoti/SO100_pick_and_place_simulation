@@ -1,0 +1,32 @@
+# One environment for everything: Python 3.12 (LeRobot 0.7.x needs 3.12 or newer)
+#   python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# simulation
+gymnasium>=1.0,<2
+mujoco==4.1.0
+numpy>=1.26,<3
+matplotlib>=3.8
+imageio>=2.34
+imageio-ffmpeg>=0.5
+pillow>=10
+pyyaml>=6
+
+# LeRobot: the "sim" robot type and lerobot-env-server (0.7.x)
+lerobot[feetech,remote,dataset]==0.7.1   # dataset: eval_voice.py run --dataset (SmolVLA data)
+rerun-sdk>=0.24              # live camera view (backend) and joint plots (robot_server.py --rerun)
+
+# perception: segmentation model, training, tracking
+opencv-python-headless>=4.10
+ultralytics>=8.4.235      # YOLO26-seg; brings torch + torchvision (CUDA build on Linux, MPS on Apple Silicon)
+onnx>=1.17                # optional ONNX export after training
+onnxslim>=0.1
+lap>=0.5                  # ByteTrack tracking
+
+# language commands (the Ollama app/service is installed separately)
+ollama>=0.6
+pydantic>=2
+
+# voice (Linux also needs: sudo apt install libportaudio2)
+sounddevice>=0.5
+mlx-whisper>=0.4; sys_platform == "darwin" and platform_machine == "arm64"
+faster-whisper>=1.1; sys_platform != "darwin" or platform_machine != "arm64"

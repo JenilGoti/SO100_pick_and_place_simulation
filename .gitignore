@@ -1,0 +1,30 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# big generated data (recreate with generate_dataset.py + perception/convert.py)
+datasets/
+recordings/
+perception/label_check/
+
+# training runs: keep only the trained model so a fresh clone can run the demo without training
+
+# pretrained YOLO weights: Ultralytics downloads them again when needed
+yolo26*.pt
+yolo11*.pt
+
+# outputs of the commands in the README
+locate.mp4
+sort.mp4
+sort_vision.mp4
+run.mp4
+last.wav
+*.onnx
+
+# cleanup staging folder
+_to_delete/
+
+# local README with the camera calibration docs (not shown for now)
+README_calibration.md
