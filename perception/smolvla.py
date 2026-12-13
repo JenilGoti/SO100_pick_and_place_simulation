@@ -36,6 +36,9 @@ import time
 
 import numpy as np
 
+# SmolVLA's data and model were made with the pale plate colours: keep them (SO100_PASTEL_PLATES=0 to override).
+os.environ.setdefault("SO100_PASTEL_PLATES", "1")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 for p in (ROOT, HERE):
@@ -354,7 +357,7 @@ class RemoteStepper:
         self.robot = RemoteRobot(self.url)          # also keeps the simulator truth for the evaluation
         if "wrist" not in self.robot.info.get("cameras", []):
             sys.exit("the simulation has no gripper camera: restart terminal 1 (lerobot-env-server) with "
-                     "SO100_WRIST_CAMERA=1 in front of the command, then restart robot_server.py")
+                     "SO100_WRIST_CAMERA=1 SO100_PASTEL_PLATES=1 in front of the command, then restart robot_server.py")
 
     def _parse(self, raw):
         from types import SimpleNamespace
@@ -368,9 +371,27 @@ class RemoteStepper:
     def observe(self):
         return self.robot.get_observation()
 
+    def _post(self, name, payload, timeout, wait_s=60.0):
+        """POST, waiting while the server is busy with another motion (HTTP 409), e.g. a home or reset
+        still running, or another client (backend, an earlier run) still moving the arm."""
+        t0, told = time.time(), False
+        while True:
+            try:
+                return self._request(self.url + "/" + name, payload, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                if "409" not in str(exc) or time.time() - t0 > wait_s:
+                    if "409" in str(exc):
+                        sys.exit("the robot server stayed busy for a minute: another program is moving the arm "
+                                 "(stop the backend / other runs in terminal 3), or restart terminal 2")
+                    raise
+                if not told:
+                    print("  robot server busy with another motion, waiting ...", flush=True)
+                    told = True
+                time.sleep(0.2)
+
     def step(self, action):
         try:
-            raw = self._request(self.url + "/act", {"action": [float(action[k]) for k in JOINT_KEYS]}, timeout=30)
+            raw = self._post("act", {"action": [float(action[k]) for k in JOINT_KEYS]}, timeout=30)
         except Exception as exc:  # noqa: BLE001
             if "404" in str(exc) or "no such command" in str(exc):
                 sys.exit("the robot server has no /act: restart robot_server.py with the new code")
@@ -380,7 +401,7 @@ class RemoteStepper:
         return self._parse(raw)
 
     def reset(self, seed):
-        self._request(self.url + "/reset", {"seed": seed}, timeout=60)
+        self._post("reset", {"seed": seed}, timeout=60)
         return self.observe()
 
 
@@ -418,6 +439,62 @@ def run_episode(driver, stepper, task, max_seconds=30.0, obs=None, on_step=None)
     return n, time.time() - t0, "timeout"
 
 
+class LiveView:
+    """Rerun window for smolvla.py run: the two pictures SmolVLA gets (front, gripper camera), the
+    command, and per joint the action SmolVLA sends against the measured position, step by step."""
+
+    def __init__(self, kind="rerun"):
+        self.rr = None
+        self.n = 0
+        if kind != "rerun":
+            return
+        try:
+            import rerun as rr
+        except ImportError:
+            print("live view off: rerun is not installed (.venv/bin/pip install rerun-sdk)")
+            return
+        self.rr = rr
+        rr.init("so100_smolvla", spawn=True)
+        try:
+            import rerun.blueprint as rrb
+            rr.send_blueprint(rrb.Blueprint(rrb.Vertical(
+                rrb.Horizontal(rrb.Spatial2DView(origin="camera/front", name="front camera (camera1)"),
+                               rrb.Spatial2DView(origin="camera/wrist", name="gripper camera (camera2)")),
+                rrb.Horizontal(rrb.TimeSeriesView(origin="joints", name="SmolVLA action vs measured (deg)"),
+                               rrb.TextLogView(origin="log", name="commands")),
+                row_shares=[3, 2])))
+        except Exception:  # noqa: BLE001  (older rerun: default layout)
+            pass
+
+    def _time(self):
+        rr = self.rr
+        if hasattr(rr, "set_time"):
+            rr.set_time("step", sequence=self.n)
+        else:
+            rr.set_time_sequence("step", self.n)
+
+    def text(self, msg):
+        if self.rr is not None:
+            self._time()
+            self.rr.log("log", self.rr.TextLog(msg))
+
+    def step(self, obs, action):
+        if self.rr is None:
+            return
+        rr = self.rr
+        self.n += 1
+        self._time()
+        for c in POLICY_CAMERAS:
+            if c in obs:
+                img = rr.Image(np.asarray(obs[c]))
+                rr.log(f"camera/{c}", img.compress(jpeg_quality=85) if hasattr(img, "compress") else img)
+        scalar = getattr(rr, "Scalars", None) or getattr(rr, "Scalar")
+        for k in JOINT_KEYS:
+            j = k.replace(".pos", "")
+            rr.log(f"joints/{j}/action", scalar(float(action[k])))
+            rr.log(f"joints/{j}/measured", scalar(float(obs[k])))
+
+
 def make_stepper(a):
     from platform_util import setup_gl
     if a.robot_url:
@@ -441,6 +518,7 @@ def cmd_run(a):
     if a.seed is not None and a.robot_url:
         stepper.reset(a.seed)
     driver = SmolVLADriver(a.policy, a.device)
+    view = LiveView(a.view)
     while True:
         text = a.text
         if a.voice:
@@ -457,8 +535,11 @@ def cmd_run(a):
             print(f"  heard: {text!r}")
             if not text:
                 continue
-        steps, secs, why = run_episode(driver, stepper, text, a.max_seconds)
-        print(f"{text!r}: {steps} actions ({steps / FPS:.1f} s of motion, {secs:.1f} s wall), ended by {why}")
+        view.text(f"command: {text}")
+        steps, secs, why = run_episode(driver, stepper, text, a.max_seconds, on_step=view.step)
+        done = f"{text!r}: {steps} actions ({steps / FPS:.1f} s of motion, {secs:.1f} s wall), ended by {why}"
+        view.text(done)
+        print(done)
         if not a.voice:
             break
 
@@ -468,7 +549,7 @@ def cmd_run(a):
 def cmd_eval(a):
     import csv
     import task_config as tc
-    from eval_voice import _rate, _stat, load_cases, load_wav, truth_rows, wer
+    from eval_voice import _rate, _stat, load_cases, load_wav, truth_rows, truth_scene, wer
     cases = load_cases(a.dir)
     n_ids = sum(uses_ids(c) for c in cases)
     if not a.include_id_commands:
@@ -496,6 +577,13 @@ def cmd_eval(a):
         r.update({k: c[k] for k in ("id", "seed", "voice", "block_phrase", "plate_phrase", "text")})
         obs = stepper.reset(c["seed"])
         rows0 = truth_rows(stepper.robot)
+        if c.get("expected_block_id"):           # is this the scene the test case was made for?
+            now = next((b.label for slot, b in truth_scene(rows0)[0] if slot == c["expected_slot"]), None)
+            if now != c["expected_block_id"]:
+                sys.exit(f"case {c['id']}: layout {c['seed']} is not the scene {a.dir}/cases.jsonl was made with "
+                         f"(expected {c['expected_block_id']} at slot {c['expected_slot']}, the simulator has {now}).\n"
+                         "Make the test set again with the current simulator: smolvla.py testset --n 100 "
+                         "(or start the simulation with the setting used at testset time, e.g. SO100_FIXED_BLOCKS=1).")
         if tr is not None:
             r["transcript"] = tr(load_wav(os.path.join(a.dir, c["audio"])))
             r["asr_s"] = round(tr.last_seconds, 2)
@@ -661,6 +749,8 @@ def main():
     r.add_argument("--voice", action="store_true", help="speak commands (repeats until 'q')")
     r.add_argument("--mic", default=None)
     r.add_argument("--seed", type=int, default=None, help="layout seed")
+    r.add_argument("--view", choices=["rerun", "none"], default="rerun",
+                   help="live Rerun window: both cameras, the command, SmolVLA's joint actions (default rerun)")
 
     e = sub.add_parser("eval", help="SmolVLA on the voice100 cases (made by eval_voice.py make)")
     common(e)

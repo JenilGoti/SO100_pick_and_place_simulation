@@ -11,7 +11,7 @@ from typing import List, Optional
 import numpy as np
 
 from command_schema import Command
-from scene import lr_key
+from scene import lr_key, lr_order
 
 TIE_M = 0.01            # candidates closer than 1 cm in the sorted direction are a tie
 MAX_STACK = 2           # same limit as the sorter (task_config.MAX_PER_TYPE)
@@ -69,7 +69,12 @@ def _select(cands, select, nth, kind_word):
            "farthest_from_robot": lambda c: -np.hypot(*c["_pos"][:2]),
            "nth_from_left": lambda c: lr_key(c["_pos"]),
            "nth_from_right": lambda c: lr_key(c["_pos"])}[select]
-    if select == "nth_from_right":           # exact reverse of the left-to-right order
+    if select in ("nth_from_left", "nth_from_right") and kind_word == "plate":
+        # plates: x within 1.5 cm is one column, so a few mm of vision error cannot reorder them
+        ordered = lr_order(cands, lambda c: c["_pos"])
+        if select == "nth_from_right":
+            ordered = ordered[::-1]
+    elif select == "nth_from_right":         # exact reverse of the left-to-right order
         ordered = sorted(cands, key=lambda c: lr_key(c["_pos"]))[::-1]
     else:
         ordered = sorted(cands, key=key)

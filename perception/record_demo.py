@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--audio", default=None, help="your own recording (.wav) instead of --text/--speak")
     ap.add_argument("--seed", type=int, default=1000, help="layout")
     ap.add_argument("--robot-url", default=None, help="LeRobot robot server (three-part workflow)")
-    ap.add_argument("--weights", default=os.environ.get("WEIGHTS", os.path.join(ROOT, "runs/seg/randcam-5/weights/best.pt")))
+    ap.add_argument("--weights", default=os.environ.get("WEIGHTS", os.path.join(ROOT, "runs/seg/randcam/weights/best.pt")))
     ap.add_argument("--device", default=None)
     ap.add_argument("--calibration", default=None,
                     help="camera poses from perception/calibrate.py (default: the scene's fixed cameras)")

@@ -248,7 +248,7 @@ def score(rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--weights", required=True, help="trained model, e.g. runs/seg/randcam-5/weights/best.pt")
+    p.add_argument("--weights", required=True, help="trained model, e.g. runs/seg/randcam/weights/best.pt")
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--episode", type=int, help="episode number in --dataset (uses its front and side videos)")
     src.add_argument("--source", nargs="+", help="one or more video files")

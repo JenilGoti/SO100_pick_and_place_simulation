@@ -416,7 +416,7 @@ def calibrate_remote(url, detector, cameras, out_path, n_poses=25, fovy=45.0, lo
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robot-url", default=os.environ.get("ROBOT_URL", "http://127.0.0.1:8765"))
-    ap.add_argument("--weights", default=os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam-5",
+    ap.add_argument("--weights", default=os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam",
                                                                                    "weights", "best.pt"))
     ap.add_argument("--cameras", default="front,side")
     ap.add_argument("--fovy", type=float, default=45.0, help="vertical field of view (deg) when no --intrinsics")

@@ -32,7 +32,7 @@ if __name__ == "__main__":
         if not _has("--robot-url"):
             sys.argv[1:1] = ["--robot-url", os.environ.get("ROBOT_URL", "http://127.0.0.1:8765")]
         if not _has("--weights"):
-            w = os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam-5", "weights", "best.pt")
+            w = os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam", "weights", "best.pt")
             if not os.path.exists(w):
                 sys.exit(f"model weights not found: {w}\nPass --weights path/to/best.pt or export WEIGHTS=...")
             sys.argv[1:1] = ["--weights", w]

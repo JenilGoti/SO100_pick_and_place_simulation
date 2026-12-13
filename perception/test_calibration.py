@@ -201,7 +201,7 @@ def main():
     ap.add_argument("--trials", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0, help="first trial seed")
     ap.add_argument("--detector", choices=["oracle", "yolo", "both"], default="both")
-    ap.add_argument("--weights", default=os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam-5",
+    ap.add_argument("--weights", default=os.environ.get("WEIGHTS") or os.path.join(ROOT, "runs", "seg", "randcam",
                                                                                    "weights", "best.pt"))
     ap.add_argument("--device", default=None)
     ap.add_argument("--poses", type=int, default=25)

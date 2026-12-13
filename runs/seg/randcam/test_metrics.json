@@ -1,0 +1,14 @@
+{
+  "weights": "/Users/jenil/projects/job application/sim/so100/runs/seg/randcam/weights/best.pt",
+  "mask_mAP50_95": 0.6985989242100834,
+  "mask_mAP50": 0.9596655774831474,
+  "box_mAP50_95": 0.8432083731798705,
+  "box_mAP50": 0.9632627674111494,
+  "mask_mAP50_95_per_class": {
+    "block": 0.5054550042068134,
+    "plate": 0.6789308511104039,
+    "gripper_empty": 0.6980475206519248,
+    "gripper_holding": 0.6786015955151294,
+    "arm": 0.9319596495661461
+  }
+}

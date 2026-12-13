@@ -9,6 +9,7 @@ datasets/
 recordings/
 perception/label_check/
 
+outputs/*
 # training runs: keep only the trained model so a fresh clone can run the demo without training
 
 # pretrained YOLO weights: Ultralytics downloads them again when needed

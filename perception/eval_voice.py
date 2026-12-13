@@ -72,7 +72,7 @@ def truth_scene(rows):
     """Blocks and plates from the simulator, numbered like the first vision look (left to right)."""
     import task_config as tc
     from objects import DetectedObject
-    from scene import lr_key
+    from scene import lr_order
     from vision_source import Plate
     blocks = []
     for slot, r in enumerate(rows):
@@ -83,7 +83,7 @@ def truth_scene(rows):
     blocks.sort(key=lambda sb: sb[1].position[0])          # vision numbers B1, B2 ... left to right
     for i, (_, b) in enumerate(blocks, 1):
         b.label = f"B{i}"
-    stations = sorted(tc.STATIONS.items(), key=lambda kv: lr_key(kv[1]))
+    stations = lr_order(tc.STATIONS.items(), lambda kv: kv[1])
     colour = {v: k for k, v in tc.RULES.items()}
     plates = [Plate(colour.get(name, "?"), np.array([xy[0], xy[1], 0.001]), ["truth"], id=i)
               for i, (name, xy) in enumerate(stations, 1)]
@@ -475,9 +475,17 @@ def cmd_run(a):
         tf = time.time()
         robot.get_observation()                      # camera frames from the LeRobot side
         r["frame_s"] = round(time.time() - tf, 3)
-        vision.block_ids, vision.plate_ids = IdTracker(), IdTracker(max_jump=0.03)
+        vision.reset_trackers()
         rows0 = truth_rows(robot)
         exp_slot, exp_station = c["expected_slot"], c["expected_station"]
+        if c.get("expected_block_id"):           # is this the scene the test case was made for?
+            now = next((b.label for slot, b in truth_scene(rows0)[0] if slot == exp_slot), None)
+            if now != c["expected_block_id"]:
+                sys.exit(f"case {c['id']}: layout {c['seed']} is not the scene {a.dir}/cases.jsonl was made with "
+                         f"(expected {c['expected_block_id']} at slot {exp_slot}, the simulator has {now}).\n"
+                         "The block sizes/positions differ: start the simulation with the same setting as at "
+                         "'make' time (e.g. SO100_FIXED_BLOCKS=1 for the original 2.5 cm cubes), or run "
+                         "'eval_voice.py make' again.")
 
         # 1. speech
         audio = load_wav(os.path.join(a.dir, c["audio"]))
@@ -664,7 +672,7 @@ def main():
     u = sub.add_parser("run", help="run all cases in the simulator and score them")
     u.add_argument("--dir", default=DEFAULT_DIR)
     u.add_argument("--weights", default=os.environ.get("WEIGHTS",
-                                                       os.path.join(ROOT, "runs/seg/randcam-5/weights/best.pt")))
+                                                       os.path.join(ROOT, "runs/seg/randcam/weights/best.pt")))
     u.add_argument("--device", default=None)
     u.add_argument("--calibration", default=None,
                    help="camera poses from perception/calibrate.py, or 'auto' to calibrate with the arm before "

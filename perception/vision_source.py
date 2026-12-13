@@ -40,6 +40,7 @@ class Plate:
     position: np.ndarray        # centre of the pad's top surface (m)
     views: list
     id: int = -1                # stable number (P<id>) given by VisionSource
+    size: float = 0.0           # short side of the mask's footprint on the table (m), to reject non-plates
 
 
 def locate_plates(plate_views, cams, max_dist=0.03, z=PLATE_TOP_Z):
@@ -62,17 +63,25 @@ def locate_plates(plate_views, cams, max_dist=0.03, z=PLATE_TOP_Z):
             if abs(d[2]) < 1e-9 or (z - o[2]) / d[2] <= 0:
                 continue
             p = o + (z - o[2]) / d[2] * d
-            per_cam.append((cam, colour, p))
+            foot = []                                         # mask outline projected onto the table
+            for uv in hull.reshape(-1, 2).astype(float):
+                ho, hd = cams[cam].ray(uv)
+                if abs(hd[2]) > 1e-9 and (z - ho[2]) / hd[2] > 0:
+                    foot.append((ho + (z - ho[2]) / hd[2] * hd)[:2])
+            size = float(min(cv2.minAreaRect(np.array(foot, np.float32))[1])) if len(foot) >= 3 else 0.0
+            per_cam.append((cam, colour, p, size))
     plates = []
-    for cam, colour, p in per_cam:
+    for cam, colour, p, size in per_cam:
         for pl in plates:
             if pl.color == colour and cam not in pl.views and np.linalg.norm(pl.position[:2] - p[:2]) < max_dist:
                 pl.position = (pl.position * len(pl.views) + p) / (len(pl.views) + 1)
                 pl.views.append(cam)
+                pl.size = max(pl.size, size)
                 break
         else:
-            plates.append(Plate(colour, p.copy(), [cam]))
-    return sorted(plates, key=lambda pl: (round(float(pl.position[0]) * 100), float(pl.position[1])))
+            plates.append(Plate(colour, p.copy(), [cam], size=size))
+    from scene import lr_order
+    return lr_order(plates, lambda pl: pl.position)
 
 
 class IdTracker:
@@ -132,6 +141,132 @@ class IdTracker:
             self.known[oid][1] = np.array(new_position, float)
 
 
+PLATE_SIZE = 0.064           # station pads are 6.4 cm squares (pick_place.build_model)
+PLATE_MIN_NEW_SIZE = 0.04    # a NEW plate's footprint must be at least this wide (rejects thin false masks)
+PLATE_MIN_GAP = 0.05         # pads cannot overlap: two plate centres closer than this are the same plate
+                             # (a bit under PLATE_SIZE: the dataset generator's pads can be 5.8 cm apart)
+
+
+def merge_overlapping(plates, min_gap=PLATE_MIN_GAP):
+    """Plates cannot overlap, so detections closer than min_gap are one plate (e.g. a low-confidence duplicate
+    box): keep the one seen by more cameras, average the positions."""
+    out = []
+    for pl in sorted(plates, key=lambda q: -len(q.views)):
+        same = next((q for q in out if np.linalg.norm(q.position[:2] - pl.position[:2]) < min_gap), None)
+        if same is None:
+            out.append(pl)
+            continue
+        k = len(same.views)
+        same.position = (same.position * k + pl.position * len(pl.views)) / (k + len(pl.views))
+        same.views = same.views + [v for v in pl.views if v not in same.views]
+        same.color = same.color or pl.color
+        same.size = max(same.size, pl.size)
+    return out
+
+
+class PlateTracker(IdTracker):
+    """Plates do not move and cannot overlap.
+
+    * Once a plate is found it stays in the list (same P number, position averaged over looks) when a look
+      misses it, e.g. while the arm or a block covers it.
+    * A detection within PLATE_MIN_GAP of a known plate IS that plate (whatever colour the namer gave it this
+      time), so one pad never gets two numbers; duplicate detections in one look are merged first, and two
+      tracks that ever come closer than PLATE_MIN_GAP are merged into the older number.
+    * Every plate ever found stays in memory until reset_trackers() (new layout): a detection that matches no
+      known plate is added with a new number, one that matches keeps the existing plate. (Optional
+      `drop_after`: forget a plate after that many looks with its spot clearly in view and empty; default off.)"""
+
+    def __init__(self, max_jump=PLATE_MIN_GAP, drop_after=None, average=20, confirm=1, confirm_window=25):
+        super().__init__(max_jump=max_jump, keep=10 ** 9)          # forgetting is done here, not by IdTracker
+        self.drop_after, self.average, self.confirm = drop_after, average, confirm
+        self.confirm_window = confirm_window
+        self.plates = {}                                           # id -> [Plate, looks averaged, misses in view]
+        self.candidates = []                                       # [Plate, looks seen, looks since] unnumbered
+
+    def update(self, plates, cams, covered):
+        """plates found in this look -> every known plate (found now, or remembered with views ["memory"]).
+        covered: {camera: bool HxW of pixels hidden by the arm, the gripper or blocks}."""
+        plates = merge_overlapping(plates, self.max_jump)
+        # left to right, like locate_plates: new plates get their numbers in reading order (P1 = leftmost)
+        from scene import lr_order
+        plates = lr_order(plates, lambda pl: pl.position)
+        # match each detection to the nearest known plate within max_jump (colour ignored: pads cannot overlap)
+        pairs = sorted((float(np.linalg.norm(pl.position[:2] - self.plates[pid][0].position[:2])), i, pid)
+                       for i, pl in enumerate(plates) for pid in self.plates)
+        ids, used = {}, set()
+        for d, i, pid in pairs:
+            if d < self.max_jump and i not in ids and pid not in used:
+                ids[i] = pid
+                used.add(pid)
+        out = []
+        for cand in self.candidates:                               # candidates not seen again soon are dropped
+            cand[2] += 1
+        self.candidates = [c for c in self.candidates if c[2] <= self.confirm_window]
+        for i, pl in enumerate(plates):
+            pid = ids.get(i)
+            if pid is None and pl.size < PLATE_MIN_NEW_SIZE:
+                continue                                           # too thin to be a whole pad: not a new plate
+            if pid is None and len(pl.views) < 2 and self.confirm > 1:
+                # seen by one camera only: number it once it was found `confirm` times at the same spot,
+                # so a one-off false detection (e.g. the red pick zone) never becomes a plate in memory
+                cand = next((c for c in self.candidates
+                             if np.linalg.norm(c[0].position[:2] - pl.position[:2]) < self.max_jump), None)
+                if cand is None:
+                    self.candidates.append([pl, 1, 0])
+                    continue
+                cand[1] += 1
+                cand[2] = 0
+                if cand[1] < self.confirm:
+                    continue
+                self.candidates.remove(cand)
+            if pid is None:
+                pid = self.next_id
+                self.next_id += 1
+                n = 1
+            else:                                                  # a still pad: average out the detection noise
+                old, n, _ = self.plates[pid]
+                n = min(n + 1, self.average)
+                pl.position = old.position + (pl.position - old.position) / n
+                pl.color = old.color or pl.color                   # keep the first colour name
+            pl.id = pid
+            self.plates[pid] = [pl, n, 0]
+            out.append(pl)
+        for pid in list(self.plates):
+            if pid in used or any(pl.id == pid for pl in out):
+                continue
+            pl, n, miss = self.plates[pid]
+            if self.drop_after is not None and self._in_clear_view(pl.position, cams, covered):
+                miss += 1
+            if self.drop_after is not None and miss > self.drop_after:   # really gone (only if enabled)
+                del self.plates[pid]
+                continue
+            self.plates[pid][2] = miss
+            out.append(Plate(pl.color, pl.position.copy(), ["memory"], pid))
+        # never two overlapping tracks: merge into the older (smaller) number
+        out.sort(key=lambda p: p.id)
+        kept = []
+        for pl in out:
+            older = next((q for q in kept if np.linalg.norm(q.position[:2] - pl.position[:2]) < self.max_jump), None)
+            if older is None:
+                kept.append(pl)
+            else:
+                self.plates.pop(pl.id, None)
+        self.known = {pid: [v[0].color, v[0].position.copy(), 0] for pid, v in self.plates.items()}
+        return kept
+
+    @staticmethod
+    def _in_clear_view(pos, cams, covered, r=8):
+        for cam, c in cams.items():
+            if cam not in covered:
+                continue
+            uv, depth = c.project(np.asarray(pos, float)[None])
+            u, v = int(round(uv[0, 0])), int(round(uv[0, 1]))
+            if depth[0] > 0 and r <= u < c.width - r and r <= v < c.height - r \
+                    and not covered[cam][v - r:v + r + 1, u - r:u + r + 1].any():
+                return True
+        return False
+
+
 class YoloSegmenter:
     """images {cam: RGB HxWx3} -> {cam: [(class_name, bool mask, conf)]}"""
 
@@ -186,7 +321,12 @@ class VisionSource:
         self.last_blocks, self.last_plates = [], []
         self.last_gripper = None
         self.block_ids = IdTracker()           # stable B numbers across looks
-        self.plate_ids = IdTracker(max_jump=0.03)
+        self.plate_ids = PlateTracker()                 # plates stay known while hidden, never overlap
+
+    def reset_trackers(self):
+        """Forget all block and plate numbers (new scene)."""
+        self.block_ids = IdTracker()
+        self.plate_ids = PlateTracker()
 
     def cams_for(self, shape):
         h, w = shape[:2]
@@ -244,10 +384,13 @@ class VisionSource:
         objects = [DetectedObject(kind=b.color, position=b.position, yaw=b.yaw, half_size=b.half_size,
                                   label=f"B{i}")
                    for i, b in sorted(zip(block_ids, good), key=lambda t: t[0])]
-        plate_ids = self.plate_ids.assign(plates, lambda p: p.color, lambda p: p.position)
-        for pid, pl in zip(plate_ids, plates):
-            pl.id = pid
-        plates = sorted(plates, key=lambda p: p.id)
+        covered = {}
+        for cam in self.cameras:                    # where a missed plate may simply be hidden
+            cov = occluders[cam].copy()
+            for vb in views[cam]:
+                cov |= vb.mask
+            covered[cam] = cov
+        plates = self.plate_ids.update(plates, cams, covered)
         self.last_time = time.time() - t0
         self.calls += 1
         self._measure(robot, objects)

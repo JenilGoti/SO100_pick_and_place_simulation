@@ -4,6 +4,8 @@ The environment, the object sources and the sorter all import this file, so a
 change here (a new colour, a moved station, a different rule) applies everywhere.
 """
 
+import os
+
 import numpy as np
 
 # Object types the scene can spawn, with their display colours (RGBA).
@@ -22,11 +24,16 @@ STATIONS = {
     "B": (0.13, -0.20),
     "C": (0.13, -0.135),
 }
+# Pad colours = the training data's plate colours (generate_dataset.PALETTE red / blue / yellow). The old pale
+# pastel pads looked like the pale-pink pick zone, which the model learned as background, so it missed them.
 STATION_RGBA = {
-    "A": (0.95, 0.55, 0.55, 1.0),
-    "B": (0.55, 0.7, 1.0, 1.0),
-    "C": (1.0, 0.9, 0.5, 1.0),
+    "A": (0.90, 0.18, 0.18, 1.0),
+    "B": (0.12, 0.35, 0.92, 1.0),
+    "C": (0.96, 0.78, 0.08, 1.0),
 }
+# Opt-in: SO100_PASTEL_PLATES=1 brings back the old pale pads (the SmolVLA data and model were made with them).
+if os.environ.get("SO100_PASTEL_PLATES", "") not in ("", "0"):
+    STATION_RGBA = {"A": (0.95, 0.55, 0.55, 1.0), "B": (0.55, 0.7, 1.0, 1.0), "C": (1.0, 0.9, 0.5, 1.0)}
 STATION_RADIUS = 0.02          # a block counts as "in" a station when its centre is this close (xy)
 
 # Sorting rules: object type -> station name. Types without a rule are left where they are.

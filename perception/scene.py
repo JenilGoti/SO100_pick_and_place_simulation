@@ -18,10 +18,27 @@ VIEW = ("as seen from the front camera: left = -x, right = +x, "
         "front (towards the camera) = -y, back (away from the camera) = +y; distances in cm")
 
 
+COLUMN_TOL = 0.015          # objects closer than this in x are one column (front first)
+
+
 def lr_key(pos):
-    """Left-to-right order used everywhere (ranks and 'nth from left'): by x in whole cm,
-    and objects in the same column front (towards the camera) first."""
+    """Single-object version of lr_order (x in whole cm, then front first). Prefer lr_order:
+    whole-cm rounding splits a column when the estimate is a few mm off (12.4 vs 12.9 cm)."""
     return (round(float(pos[0]) * 100), float(pos[1]))
+
+
+def lr_order(items, pos=lambda it: it, tol=COLUMN_TOL):
+    """Left-to-right order of plates (IDs, ranks, 'nth plate'; blocks keep lr_key): by x, and plates whose x
+    is within tol of a column's leftmost object form one column, front (towards the camera) first.
+    Robust to small position errors, unlike rounding x to whole cm."""
+    items = sorted(items, key=lambda it: float(pos(it)[0]))
+    out, col = [], []
+    for it in items:
+        if col and float(pos(it)[0]) - float(pos(col[0])[0]) > tol:
+            out += sorted(col, key=lambda c: float(pos(c)[1]))
+            col = []
+        col.append(it)
+    return out + sorted(col, key=lambda c: float(pos(c)[1]))
 
 
 def _rank(values):
@@ -90,7 +107,7 @@ def build_scene(blocks, plates, gripper_state=None):
         for r in b_rows:
             r["dist_to_robot_cm"] = round(float(np.hypot(*r["_pos"][:2])) * 100, 1)
     if p_rows:
-        order = sorted(range(len(p_rows)), key=lambda i: lr_key(p_rows[i]["_pos"]))
+        order = lr_order(range(len(p_rows)), lambda i: p_rows[i]["_pos"])
         for k, i in enumerate(order, 1):
             p_rows[i]["rank_left_to_right"] = k
 

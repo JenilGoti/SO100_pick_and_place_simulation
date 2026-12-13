@@ -92,8 +92,14 @@ def build_model(n_blocks=5, block_half_sizes=None, goal_position=None, stations=
     return spec.compile()
 
 
-def scatter_blocks(m, d, rng):
-    """Random layout in the red zone, accounting for each block's footprint."""
+def scatter_blocks(m, d, rng, min_x_gap=None):
+    """Random layout in the red zone, accounting for each block's footprint.
+
+    min_x_gap (m, default from SO100_MIN_X_GAP, else 0 = off): block centres at least this far apart in x, so
+    "block 3" / "second from the left" are never near-ties. Off by default: the same seed then gives exactly the
+    layout it always gave (old eval sets and datasets stay valid); with it on, layouts differ."""
+    if min_x_gap is None:
+        min_x_gap = float(os.environ.get("SO100_MIN_X_GAP", "0") or 0)
     n = len(block_names(m))
     while True:
         pts = []
@@ -107,7 +113,7 @@ def scatter_blocks(m, d, rng):
                     other_id = m.body(f"block{j}").id
                     other_half = m.geom_size[m.body_geomadr[other_id], :2]
                     required = float(np.linalg.norm(half + other_half)) + 0.015
-                    if np.linalg.norm(p - q) < required:
+                    if np.linalg.norm(p - q) < required or abs(p[0] - q[0]) < min_x_gap:
                         separated = False
                         break
                 if separated and np.hypot(p[0], p[1] + 0.045) < 0.25:
