@@ -87,6 +87,28 @@ Terminal 2 prints every LeRobot `send_action` and observation; add `--rerun` the
     --epochs 30 --batch 8 --device mps --name small_1k          # Linux + NVIDIA: --device 0
 ```
 
+**The model in use.** The vision model is [Ultralytics YOLO26n-seg](https://docs.ultralytics.com/) (the nano instance-segmentation model, starting from `yolo26n-seg.pt`), fine-tuned on frames rendered by our own simulation. Two checkpoints were trained (only `small_1k` is committed, see `.gitignore`):
+
+| Checkpoint | Trained on | Used for |
+|---|---|---|
+| `runs/seg/small_1k/weights/best.pt` | the command above: 100 episodes, fixed cameras, every 20th training frame (858 train / 222 val images), 11 of the planned 30 epochs | the part 1 results below |
+| `runs/seg/randcam/weights/best.pt` | fine-tuned from `small_1k` on 150 episodes, 70 % of them with random camera positions (1,638 train / 398 val images), 30 epochs ([command](#2-pick-and-place-with-calibrated-cameras)) | **the default**: `perception/backend.py` loads it unless you pass `--weights` or set `WEIGHTS`; the part 2 results |
+
+What it needs:
+
+- **Input:** RGB camera images only, 640 × 480 from the simulation, resized to 480 px inside the model. No depth, no joint angles, no text. The backend runs it on both cameras (`front` and `side`) every look; confidence threshold 0.35.
+- **Output:** one mask per object, in 5 classes: `block`, `plate`, `gripper_empty`, `gripper_holding`, `arm`. Colour is not a class: it is read from the pixels inside each mask. The 3D position and size of each block come from combining the masks of both cameras with the known (or calibrated) camera poses, not from the model.
+- **Speed:** median 0.1–0.3 s per look for both cameras on an Apple Silicon Mac (vision row of the result tables).
+
+Scores of the model alone (mask and box mAP, the standard COCO detection metric):
+
+| Checkpoint | Split | Mask mAP50 | Mask mAP50-95 | Box mAP50 | Box mAP50-95 |
+|---|---|---|---|---|---|
+| `randcam` | held-out test split, 10,158 images from 15 unseen episodes, from `runs/seg/randcam/test_metrics.json` | 0.960 | 0.699 | 0.963 | 0.843 |
+| `small_1k` | validation split, last epoch of `runs/seg/small_1k/results.csv`; this run has no test-split score | 0.982 | 0.792 | 0.981 | 0.886 |
+
+Mask mAP50-95 per class for `randcam` on the test split: block 0.51, plate 0.68, gripper_empty 0.70, gripper_holding 0.68, arm 0.93. Blocks score lowest because they are small, so a few pixels of mask edge cost a lot of overlap; in the full task this still gives a median block position error of 1.3–2.2 mm. The end-to-end scores (97 % with fixed cameras, 93 % with calibrated cameras) are in the result tables of parts 1 and 2.
+
 ### Evaluate end to end (100 voice commands)
 
 ```bash
