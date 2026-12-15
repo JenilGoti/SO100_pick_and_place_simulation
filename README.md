@@ -20,7 +20,7 @@ The SO-ARM100 model comes from [MuJoCo Menagerie](https://github.com/google-deep
 flowchart LR
     sim["<b>1 · Simulation</b><br/>MuJoCo: SO-ARM100,<br/>blocks, plates, 2 cameras<br/><code>lerobot-env-server</code>"]
     lerobot["<b>2 · LeRobot</b><br/>SimRobot +<br/>inverse kinematics<br/><code>robot_server.py</code>"]
-    backend["<b>3 · Backend</b><br/>voice → Whisper → LLM → resolver<br/>cameras → YOLO26-seg → 3D blocks, plates<br/><code>perception/backend.py</code>"]
+    backend["<b>3 · Backend</b><br/>(voice → Whisper ), (resolver<br/>cameras → YOLO26-seg → 3D blocks, plates) <br/>→ LLM Agen<br/><code>perception/backend.py</code>"]
     sim -- "camera frames" --> lerobot
     lerobot -- "camera frames" --> backend
     backend -- "pick/place goal" --> lerobot
@@ -232,6 +232,33 @@ SO100_CAMERAS=random:7 .venv/bin/python perception/eval_voice.py run --dir eval/
 
 All 7 failures were missed grasps. Speech, the LLM and the resolver picked the right block and plate in all 100 commands, and every block that was picked up landed on the right plate. In 6 of the 7, vision had the block within 4 mm; in one (seed 1014) it was 40 mm off.
 
+## Why a modular pipeline instead of a VLA
+
+A vision-language-action model (VLA) such as [SmolVLA](https://huggingface.co/docs/lerobot/smolvla) does everything in one network: camera frames, joint angles and the sentence go in, joint actions come out. This project splits the job instead: Whisper for speech, a small LLM for the sentence, YOLO26n-seg plus two-camera geometry for where things are, and inverse kinematics for the motion. We tried both on the same simulated arm.
+
+| | This pipeline | SmolVLA (fine-tuned here) |
+|---|---|---|
+| Right block on the right plate | **97 %** of 100 voice commands (38 of 39 on the commands a VLA can be asked, without "block 3" / "plate 2") | **10 %** (1 of 10 commands, typed sentences, unseen layouts) |
+| Moved a block it was not asked to move | not measured | 3 of 10 commands |
+| Final position error | median 2.9 mm | median 12.5 mm |
+| Time per command (median) | 11.9 s | 43.6 s (4 of 10 timed out instead of finishing) |
+| Training data | 100 simulated episodes, 858 labelled images | 400 demonstrations, 97,200 frames |
+| Training time on the Mac | about 1 h (vision model `small_1k` only) | about 11 h (12,500 steps, batch 8) |
+| Model size on disk | 6.6 MB vision model + off-the-shelf Whisper small and qwen3:4b (about 2.5 GB) | 869 MB checkpoint |
+| New scene (cameras moved) | still 93 %, after the arm calibrates the cameras by itself ([part 2](#2-pick-and-place-with-calibrated-cameras)) | needs new demonstrations and retraining |
+
+The pipeline numbers come from `eval/voice100` and `eval/voice100_gap`; the SmolVLA numbers from `eval/voice100_visible/results/smolvla_20261214_084639`.
+
+Why the pipeline does better here:
+
+- **Each part can be checked on its own.** Every command reports speech error, what the LLM understood, the vision error in mm and whether the grasp worked. When something fails you know which part failed: in part 1 the LLM was right every time and the 3 failures came from block numbering; in part 2 all 7 failures were missed grasps. A VLA gives one success rate and no reason.
+- **Exact geometry where it matters.** The arm moves to a 3D position measured from two cameras (median error 1.3–2.2 mm) and reached with inverse kinematics. A VLA has to learn this mapping from demonstrations, and with 400 of them its blocks ended a median 12.5 mm from the plate centre, and it missed 9 of 10 commands.
+- **Language without training.** The LLM understands sentences it was never trained on ("the second block from the left") and can ask back when a command is unclear. SmolVLA saw 259 different sentences across 400 demos, so each wording has only a handful of examples; in 3 of 10 commands it moved a block it was not asked to move.
+- **Little data and compute.** Only the vision model is trained, from simulated images labelled automatically. A VLA needs many demonstrations of the whole task and much more GPU time; typical SmolVLA fine-tunes use more than 10 times the training we could run on a Mac.
+- **Safe to change.** A new camera position is handled by calibration, a new object colour by the colour names, a new phrasing by the LLM. For a VLA each of these means new data and retraining.
+
+To be fair to SmolVLA: it was trained with far less compute than usual and scored on only 10 commands, so 10 % shows where this run stands, not the best a VLA can do. A VLA is the better fit for skills that are hard to write down as geometry, such as folding cloth or pouring, and it needs no hand-built parts. For picking known objects and placing them where a sentence says, the modular pipeline is more accurate, faster, cheaper to train and easier to debug.
+
 <!-- SmolVLA: hidden for now (work in progress). Remove this comment line and the closing one to show it again.
 
 ## SmolVLA: a second, end-to-end policy (optional)
@@ -261,6 +288,17 @@ On a Mac (Apple GPU, `mps`): batch 8, 5,000 steps, a checkpoint every 1,000 step
 .venv/bin/python perception/smolvla.py train --resume              # continue a stopped run from its last checkpoint
 ```
 Checkpoints go to `outputs/smolvla_so100/checkpoints/<step>/pretrained_model`, and `checkpoints/last` points at the newest one. On an NVIDIA GPU the defaults are batch 32, 20,000 steps. No NVIDIA GPU? Zip `datasets/so100_smolvla`, put it on Google Drive and run `docs/train_smolvla_colab.ipynb` on Colab (GPU runtime); it streams the training log, saves to Drive and ends with the steps to copy the model back into `outputs/smolvla_so100/`. On Kaggle (free T4/P100, about 30 GPU hours a week), upload the zip as a private dataset and run `docs/train_smolvla_kaggle.ipynb` with *Save Version → Save & Run All*; the steps are at its top, and it resumes when you add its previous output as input.
+
+### Simple task: one block, one plate, one sentence
+
+`--single COLOUR` makes the easiest version of the task, to check that SmolVLA learns at all before the harder sets: one block of that colour (`SO100_N_BLOCKS=1`, `SO100_BLOCK_COLOUR`) at a random place in the pick zone (a new place and size every layout seed), only that colour's plate on the table (`SO100_PLATES`, the other pads are hidden) and the same sentence every episode, "Put the red block on the red plate." `smolvla.py` sets those variables itself.
+```bash
+.venv/bin/python perception/smolvla.py data --single red --n 200 --dataset datasets/so100_smolvla_single_red --repo-id local/so100_smolvla_single_red   # ~8.5 s per episode, ~30 min
+.venv/bin/python perception/smolvla.py train --success-only --dataset datasets/so100_smolvla_single_red --output-dir outputs/smolvla_single_red --steps 10000
+.venv/bin/python perception/smolvla.py run --single red --policy outputs/smolvla_single_red/checkpoints/last/pretrained_model
+.venv/bin/python perception/smolvla.py eval-single --single red --n 50 --policy outputs/smolvla_single_red/checkpoints/last/pretrained_model
+```
+Same lessons as the other runs: keep `--n-action-steps 10` (re-plan every 10 actions, the default) and train well past the Mac default of 5,000 steps (the colour run used 12,500). `eval-single` uses layout seeds from 90000, which the data never saw, and prints the success rate. With `--robot-url`, start the simulation terminal with `SO100_N_BLOCKS=1 SO100_BLOCK_COLOUR=red SO100_PLATES=A` as well.
 
 ### 3. Evaluate and compare with the pipeline
 
@@ -324,17 +362,18 @@ It writes `docs/demo_smolvla.mp4`: front and gripper camera side by side, with a
 | `language commands off` | Start Ollama, then `ollama pull qwen3:4b`. |
 | Voice hears nothing | Allow microphone access for the terminal (macOS), then check with `.venv/bin/python perception/voice.py --meter 5`. |
 | No MuJoCo window on macOS | Start it through `mjpython` as shown, or leave out `--viewer`. |
-<!--
+
 ## From simulation to the real SO-ARM100
 
-The backend (voice, LLM, resolver, IDs) and the HTTP API stay the same. `robot_server.py` keeps its job: it turns goals into joint actions with the SO follower names, in degrees and gripper %. What changes:
+The backend (voice, LLM, resolver, IDs) and the HTTP API stay the same. `robot_server.py` keeps its job: it turns goals into joint actions with the SO follower names, in degrees and gripper %. Because the arm is driven through LeRobot, the switch is mostly configuration: replace the sim robot with LeRobot's `so100_follower` and its cameras, and the rest of the code stays as it is. What changes:
 
 | Topic | In this simulation | On the real robot |
 |---|---|---|
 | Part 1 + 2 | `lerobot-env-server` + LeRobot `SimRobot` | No sim server: `make_robot()` returns LeRobot's `so100_follower` (USB, Feetech servos) plus two real cameras. Run `lerobot-calibrate` first. |
 | Joint angles | Exactly the MuJoCo model; 0° is the model's zero | Each servo has an offset and sometimes a flipped sign. Match the calibrated zero and directions to the MuJoCo model, or IK targets are wrong. 1° of joint error moves the gripper by up to ~8 mm. |
 | Camera calibration | Exact, read from the MuJoCo cameras | Measure each camera's intrinsics (checkerboard) and its pose relative to the robot base (ArUco board or hand-eye). Two-view 3D depends on it. Trigger both cameras together; a time offset turns into position error. |
-| Vision model | Trained on sim renders only: perfect masks, clean colours | Sim-to-real gap: lighting, shadows, reflections, real block colours and wear. Add a few hundred labelled real images, or retrain with randomised lighting and textures. Re-tune the hue thresholds for colour names. |
+| Vision model | Trained on sim renders only: perfect masks, clean colours | Sim-to-real gap: lighting, shadows, reflections, real block colours and wear. Add a few hundred labelled real images, or retrain with randomised lighting and textures. Re-tune the hue thresholds for colour names. Use a larger model than the sim's YOLO26n-seg, e.g. YOLO26m-seg, or Grounding DINO / a vision-language model (Qwen2.5-VL) that names objects and colours from text. |
+| Language model | qwen3:4b, run locally | A larger LLM (e.g. qwen3:14b or a cloud model) handles vaguer and more complex commands better, at the cost of speed. |
 | Block size | Random length x width x height per block (2.0-3.0 x 2.0-3.0 x 1.6-2.5 cm) in training data, live scene and evaluation. Vision estimates each block's size from the two masks. The true size is known for scoring. | The same size estimate works, but there is no true size to check it against, and real edges are rounded and less sharp in the masks. |
 | Grasp | MuJoCo friction; the jaw holds whatever it closes on | Slip, compliant jaws, servo current limits. Keep the camera check after lifting, and add the gripper position (jaw stopped before fully closed = holding). |
 | Timing | The sim waits for each `send_action` | The arm moves in real time. Keep the 25 Hz loop steady, and expect USB and camera latency and motion blur while moving. |
@@ -342,4 +381,3 @@ The backend (voice, LLM, resolver, IDs) and the HTTP API stay the same. `robot_s
 | Reset | `--seed` rebuilds a layout instantly | A person places the blocks. Repeatable layouts need a printed template. |
 | Safety | Nothing can break | Workspace and speed limits (LeRobot `max_relative_target`), an emergency stop, no people in reach, and slow first runs with `--yes` off. |
 
-Everything else (each stage on its own, tests, options, the API between the parts) is in [docs/GUIDE.md](docs/GUIDE.md).
